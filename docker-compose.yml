@@ -1,0 +1,10 @@
+services:
+  heater-automation:
+    build: .
+    container_name: heater-automation
+    restart: unless-stopped
+    # Required: Kasa discovery uses UDP broadcast, which doesn't cross Docker's bridge network
+    network_mode: host
+    volumes:
+      - ./config.json:/app/config.json:ro
+      - ./data:/data

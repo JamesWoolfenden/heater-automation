@@ -1,12 +1,11 @@
 """
-Device controller for TP-Link Kasa, Tuya/SmartLife, and Google Home devices
+Device controller for TP-Link Kasa and Tuya/SmartLife smart plugs
 """
 
 import asyncio
 import logging
-from kasa import Discover, SmartPlug
+from kasa import Discover
 from tinytuya import OutletDevice
-import json
 
 logger = logging.getLogger(__name__)
 
@@ -21,35 +20,44 @@ class DeviceController:
         """Initialize and discover all devices"""
         logger.info("Initializing devices...")
 
-        # Initialize TP-Link Kasa devices
+        if self.config.google_home_devices:
+            logger.warning(
+                "google_home_devices is set but Google Home is not supported "
+                "(no local control API) - these entries are ignored"
+            )
+
         if self.config.kasa_devices:
             await self._init_kasa_devices()
 
-        # Initialize Tuya devices
         if self.config.tuya_devices:
             self._init_tuya_devices()
 
         logger.info(f"Initialized {len(self.kasa_devices)} Kasa devices and {len(self.tuya_devices)} Tuya devices")
 
     async def _init_kasa_devices(self):
-        """Initialize TP-Link Kasa devices"""
+        """Discover the network once, then match configured names against it"""
         try:
+            discovered = await Discover.discover()
+            for dev in discovered.values():
+                await dev.update()
+
             for device_name in self.config.kasa_devices:
                 logger.info(f"Looking for Kasa device: {device_name}")
-                # Discover devices on the network
-                devices = await Discover.discover()
-                for ip, dev in devices.items():
-                    await dev.update()
-                    if device_name.lower() in dev.alias.lower():
+                matches = [d for d in discovered.values()
+                           if device_name.lower() in d.alias.lower()]
+                if not matches:
+                    logger.warning(f"Kasa device not found: {device_name}")
+                for dev in matches:
+                    if dev not in self.kasa_devices:
                         self.kasa_devices.append(dev)
-                        logger.info(f"Found Kasa device: {dev.alias} at {ip}")
+                        logger.info(f"Found Kasa device: {dev.alias} at {dev.host}")
         except Exception as e:
             logger.error(f"Error initializing Kasa devices: {e}")
 
     def _init_tuya_devices(self):
         """Initialize Tuya/SmartLife devices"""
-        try:
-            for device_config in self.config.tuya_devices:
+        for device_config in self.config.tuya_devices:
+            try:
                 device = OutletDevice(
                     dev_id=device_config['device_id'],
                     address=device_config['ip_address'],
@@ -61,45 +69,59 @@ class DeviceController:
                     'device': device
                 })
                 logger.info(f"Initialized Tuya device: {device_config['name']}")
-        except Exception as e:
-            logger.error(f"Error initializing Tuya devices: {e}")
+            except Exception as e:
+                logger.error(f"Error initializing Tuya device {device_config.get('name')}: {e}")
+
+    async def any_on(self):
+        """Return True if any device is currently on (used to sync state at startup)"""
+        for device in self.kasa_devices:
+            try:
+                await device.update()
+                if device.is_on:
+                    return True
+            except Exception as e:
+                logger.error(f"Error reading state of Kasa device {device.alias}: {e}")
+
+        for item in self.tuya_devices:
+            try:
+                status = await asyncio.to_thread(item['device'].status)
+                if status.get('dps', {}).get('1'):
+                    return True
+            except Exception as e:
+                logger.error(f"Error reading state of Tuya device {item['name']}: {e}")
+        return False
 
     async def turn_on_all(self):
-        """Turn on all heater devices"""
-        logger.info("Turning ON all heater devices...")
-
-        # Turn on Kasa devices
-        for device in self.kasa_devices:
-            try:
-                await device.turn_on()
-                logger.info(f"Turned ON: {device.alias}")
-            except Exception as e:
-                logger.error(f"Error turning on Kasa device {device.alias}: {e}")
-
-        # Turn on Tuya devices
-        for item in self.tuya_devices:
-            try:
-                item['device'].turn_on()
-                logger.info(f"Turned ON: {item['name']}")
-            except Exception as e:
-                logger.error(f"Error turning on Tuya device {item['name']}: {e}")
+        """Turn on all heater devices. Returns True only if every device succeeded."""
+        return await self._set_all(True)
 
     async def turn_off_all(self):
-        """Turn off all heater devices"""
-        logger.info("Turning OFF all heater devices...")
+        """Turn off all heater devices. Returns True only if every device succeeded."""
+        return await self._set_all(False)
 
-        # Turn off Kasa devices
+    async def _set_all(self, on):
+        word = "ON" if on else "OFF"
+        logger.info(f"Turning {word} all heater devices...")
+        ok = True
+
         for device in self.kasa_devices:
             try:
-                await device.turn_off()
-                logger.info(f"Turned OFF: {device.alias}")
+                await (device.turn_on() if on else device.turn_off())
+                logger.info(f"Turned {word}: {device.alias}")
             except Exception as e:
-                logger.error(f"Error turning off Kasa device {device.alias}: {e}")
+                ok = False
+                logger.error(f"Error turning {word} Kasa device {device.alias}: {e}")
 
-        # Turn off Tuya devices
         for item in self.tuya_devices:
             try:
-                item['device'].turn_off()
-                logger.info(f"Turned OFF: {item['name']}")
+                fn = item['device'].turn_on if on else item['device'].turn_off
+                # tinytuya is blocking; run it off the event loop
+                result = await asyncio.to_thread(fn)
+                if isinstance(result, dict) and 'Error' in result:
+                    raise RuntimeError(result.get('Error'))
+                logger.info(f"Turned {word}: {item['name']}")
             except Exception as e:
-                logger.error(f"Error turning off Tuya device {item['name']}: {e}")
+                ok = False
+                logger.error(f"Error turning {word} Tuya device {item['name']}: {e}")
+
+        return ok

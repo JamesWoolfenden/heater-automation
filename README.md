@@ -10,7 +10,7 @@ Automatically control your heater smart plugs based on outdoor temperature using
 - Supports multiple smart plug types:
   - TP-Link Kasa
   - Tuya/SmartLife
-  - Google Home devices (native devices)
+  - (Google Home has no local control API; use the underlying Kasa/Tuya plug instead)
 - Runs continuously in the background
 - Logs all actions to file and console
 
@@ -172,6 +172,26 @@ To make the script run automatically when your PC starts:
    - Program: `python`
    - Arguments: `C:\path\to\heater-automation\main.py`
    - Start in: `C:\path\to\heater-automation`
+
+### Run on a Synology NAS (Docker)
+
+Requires DSM 7.2+ with **Container Manager** installed and SSH enabled.
+
+1. Copy this folder to the NAS, e.g. `/volume1/docker/heater-automation`
+2. Create `config.json` in that folder (see Step 4 above)
+3. Over SSH:
+   ```bash
+   cd /volume1/docker/heater-automation
+   sudo docker compose up -d --build
+   ```
+   Or in the DSM UI: Container Manager > Project > Create, pointing at the folder.
+4. Check it's working: `sudo docker logs -f heater-automation`
+
+Notes:
+- The container uses `network_mode: host` so Kasa discovery can reach your plugs. Don't remove it.
+- Logs are written to `./data/heater_automation.log` (rotated at 1 MB).
+- `restart: unless-stopped` brings it back after a NAS reboot.
+- Give the plugs a DHCP reservation in your router so Tuya IPs don't change.
 
 ### Run as Windows Service
 

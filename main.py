@@ -6,6 +6,8 @@ Monitors outdoor temperature and controls smart plugs connected to heaters
 
 import asyncio
 import logging
+import os
+from logging.handlers import RotatingFileHandler
 from datetime import datetime
 import sys
 from config import Config
@@ -17,10 +19,12 @@ logging.basicConfig(
     level=logging.INFO,
     format='%(asctime)s - %(levelname)s - %(message)s',
     handlers=[
-        logging.FileHandler('heater_automation.log'),
+        RotatingFileHandler(os.environ.get('LOG_FILE', 'heater_automation.log'),
+                            maxBytes=1_000_000, backupCount=3),
         logging.StreamHandler(sys.stdout)
     ]
 )
+
 logger = logging.getLogger(__name__)
 
 
@@ -40,13 +44,18 @@ class HeaterAutomation:
             # Temperature threshold: turn on below 4°C, turn off above 5°C (1° hysteresis)
             if temperature < self.config.temp_threshold_low and not self.heaters_on:
                 logger.info(f"Temperature below {self.config.temp_threshold_low}°C - Turning ON heaters")
-                await self.devices.turn_on_all()
-                self.heaters_on = True
+                # Only record the new state if every device succeeded, otherwise retry next cycle
+                if await self.devices.turn_on_all():
+                    self.heaters_on = True
+                else:
+                    logger.warning("Not all heaters turned ON - will retry next check")
 
             elif temperature > self.config.temp_threshold_high and self.heaters_on:
                 logger.info(f"Temperature above {self.config.temp_threshold_high}°C - Turning OFF heaters")
-                await self.devices.turn_off_all()
-                self.heaters_on = False
+                if await self.devices.turn_off_all():
+                    self.heaters_on = False
+                else:
+                    logger.warning("Not all heaters turned OFF - will retry next check")
             else:
                 logger.info(f"Temperature OK - Heaters {'ON' if self.heaters_on else 'OFF'}")
 
@@ -62,6 +71,10 @@ class HeaterAutomation:
 
         # Initialize devices
         await self.devices.initialize()
+
+        # Sync with real device state so a restart doesn't leave plugs stuck on
+        self.heaters_on = await self.devices.any_on()
+        logger.info(f"Initial heater state: {'ON' if self.heaters_on else 'OFF'}")
 
         while True:
             try:
